@@ -155,5 +155,9 @@ h1, h2, h3 { font-family: var(--font-heading) !important; color: var(--text-main
 .stButton > button[kind="primary"]:hover { background: var(--primary-hover) !important; transform: translateY(-2px); box-shadow: var(--shadow-glow); }
 .stTextInput > div > div > input { background: var(--surface) !important; color: var(--text-main) !important; border: 1px solid var(--border) !important; border-radius: var(--radius) !important; font-weight: 500;}
 .stTextInput > div > div > input:focus { border-color: var(--primary) !important; box-shadow: 0 0 0 2px rgba(124, 92, 252, 0.2) !important;}
+/* Metric labels were near-invisible on the dark surface */
+[data-testid="stMetricLabel"] p, [data-testid="stMetricLabel"] { color: var(--text-muted) !important; font-weight: 600 !important; }
+[data-testid="stMetricValue"] { color: var(--text-main) !important; }
+[data-testid="stMetricDelta"] { color: var(--text-muted) !important; }
 </style>
 """

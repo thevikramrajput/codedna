@@ -8,6 +8,7 @@ import os, sys, shutil, tempfile, hashlib, stat, base64
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import config
 from app.styles import THEME_CSS
+from core.pipeline import analyze_repo, repo_name, STEPS
 
 # ═══════════════════════════════════════════════════════════════════
 # 1. PAGE CONFIGURATION
@@ -29,75 +30,13 @@ for k, v in {"done": False, "units": [], "health": None, "evo": None,
 # ═══════════════════════════════════════════════════════════════════
 # HELPERS
 # ═══════════════════════════════════════════════════════════════════
-def clone_repo(url):
-    def rm_ro(fn, p, _): os.chmod(p, stat.S_IWRITE); fn(p)
-    h = hashlib.md5(url.encode()).hexdigest()[:10]
-    d = os.path.join(tempfile.gettempdir(), f"codedna_{h}")
-    if os.path.exists(d): shutil.rmtree(d, onerror=rm_ro)
-    os.makedirs(d, exist_ok=True)
-    if os.system(f'git clone --depth=1 "{url}" "{d}"') != 0: raise RuntimeError(f"Clone failed: {url}")
-    return d
+# ── Vector engine ──
+# The analysis pipeline lives in core/pipeline.py. It runs entirely in-process
+# (local vector store + fastembed ONNX embeddings), so there is no database
+# server to start and nothing to configure. Set VECTOR_BACKEND=endee to use
+# an Endee server instead.
+ENGINE_LABEL = "local vectors" if getattr(config, "VECTOR_BACKEND", "local") == "local" else "Endee"
 
-def get_name(u):
-    u = u.rstrip("/").rstrip(".git"); p = u.split("/")
-    return f"{p[-2]}/{p[-1]}" if len(p) >= 2 else p[-1]
-
-def run_pipeline(url, cb=None):
-    from core.parser import CodeParser
-    from core.embedder import CodeEmbedder
-    from core.sparse import SparseVectorGenerator
-    from core.indexer import EndeeIndexer
-    from core.searcher import CodeSearcher
-    from core.analyzer import CodeHealthAnalyzer
-    from core.evolution import EvolutionTracker
-    R = {}
-    if cb: cb("clone")
-    R["path"] = clone_repo(url)
-    if cb: cb("parse")
-    units = CodeParser().parse_directory(R["path"], recursive=True)
-    if not units: raise ValueError("No Python/JS/Java code found.")
-    R["units"] = units; st.session_state.units = units
-    lc, tc, loc, cx = {}, {}, 0, 0
-    for u in units:
-        lc[u.language] = lc.get(u.language, 0) + 1
-        tc[u.unit_type] = tc.get(u.unit_type, 0) + 1
-        loc += u.loc; cx += u.complexity
-    R.update(lc=lc, tc=tc, loc=loc, cx=round(cx/len(units), 1))
-    if cb: cb("embed")
-    emb = CodeEmbedder(); sp = SparseVectorGenerator()
-    if len(units) > 5: sp.fit(units)
-    st.session_state.emb = emb; st.session_state.sp = sp
-    if cb: cb("index")
-    idx = EndeeIndexer(embedder=emb, sparse_gen=sp); idx.setup_indexes()
-    R["ir"] = idx.index_codebase(units); st.session_state.idx = idx
-    if cb: cb("health")
-    srch = CodeSearcher(embedder=emb, sparse_gen=sp)
-    R["health"] = CodeHealthAnalyzer(searcher=srch).analyze_codebase(units)
-    st.session_state.health = R["health"]; st.session_state.srch = srch
-    if cb: cb("genome")
-    try:
-        R["evo"] = EvolutionTracker(embedder=emb).get_embedding_projections(units, method="tsne")
-        st.session_state.evo = R["evo"]
-    except: R["evo"] = None
-    if cb: cb("done")
-    return R
-
-# ── Endee status check ──
-endee_ok = False
-try:
-    from endee import Endee
-    
-    # Cloud environments usually need HTTPS
-    protocol = "https" if str(config.ENDEE_PORT) in ["443", "80"] else "http"
-    
-    _c = Endee()
-    _c.set_base_url(f"{protocol}://{config.ENDEE_HOST}:{config.ENDEE_PORT}/api/v1")
-    _raw = _c.list_indexes()
-    _il = _raw.get("indexes", []) if isinstance(_raw, dict) else _raw
-    endee_ok = True
-except Exception as e:
-    _il = []
-    print(f"Endee connection failed: {e}")
 
 @st.cache_data
 def get_video_html(filepath):
@@ -165,14 +104,10 @@ with hc2:
 # ── Pipeline execution (The Actual Demo Output) ──
 if btn and repo:
     st.markdown("---")
-    if not endee_ok: st.error("⚡ Endee is offline. Start it: `docker compose up -d`")
-    elif "github.com" not in repo: st.error("Please enter a valid GitHub URL.")
+    if "github.com" not in repo: st.error("Please enter a valid public GitHub URL.")
     else:
-        st.session_state.name = get_name(repo)
-        steps = {"clone":"📥 Cloning repository...","parse":"🔍 Parsing source files...",
-                    "embed":"🧠 Generating AI embeddings...","index":"📦 Indexing to Endee...",
-                    "health":"🏥 Running health diagnostics...","genome":"📈 Building genome map...",
-                    "done":"✅ Analysis complete!"}
+        st.session_state.name = repo_name(repo)
+        steps = STEPS
         keys = list(steps.keys())
         
         with st.status("Initializing CodeDNA Analysis...", expanded=True) as status_box:
@@ -182,7 +117,11 @@ if btn and repo:
             
             success_run = False
             try:
-                R = run_pipeline(repo, on_step)
+                R = analyze_repo(repo, on_step)
+                st.session_state.units = R["units"]
+                st.session_state.health = R["health"]
+                st.session_state.evo = R.get("evo")
+                st.session_state.srch = R["searcher"]
                 status_box.update(label="✅ Analysis Complete!", state="complete", expanded=False)
                 st.session_state.done = True
                 success_run = True
@@ -192,6 +131,11 @@ if btn and repo:
 
         if success_run:
             st.success(f"✓ Successfully analyzed **{st.session_state.name}**")
+            if R.get("truncated"):
+                st.info(
+                    f"This repo is large, so the analysis covered the first "
+                    f"{config.MAX_ANALYSIS_UNITS:,} code units by file order."
+                )
             
             # Show Metrics
             rd = R["health"].to_dict()
@@ -210,8 +154,10 @@ if btn and repo:
                 sq = st.text_input("Search query", placeholder="e.g. How is data saved?", key="sq_hero")
                 if sq:
                     res = st.session_state.srch.hybrid_search(sq, R["units"], top_k=3)
+                    if not res:
+                        st.info("No matches for that query in this repository.")
                     for idx_r, r in enumerate(res):
-                        with st.expander(f"`{r.unit.name}` (Score: {r.score:.2f})"):
+                        with st.expander(f"`{r.unit.name}` ({r.unit.file_path}:{r.unit.start_line}) — score {r.score:.2f}"):
                             st.code(r.unit.content, language=r.unit.language)
             
             with t2:
@@ -245,13 +191,13 @@ if btn and repo:
 # ═══════════════════════════════════════════════════════════════════
 st.markdown('''
 <div class="c-social-proof">
-    <p>TRUSTED BY ENGINEERS AT TOP COMPANIES</p>
+    <p>RUNS ON OPEN SOURCE</p>
     <div class="c-social-logos">
-        <span class="c-logo-placeholder">ACME CORP</span>
-        <span class="c-logo-placeholder">GLOBEX</span>
-        <span class="c-logo-placeholder">SOYLENT</span>
-        <span class="c-logo-placeholder">VNTR</span>
-        <span class="c-logo-placeholder">INITECH</span>
+        <span class="c-logo-placeholder">TREE-SITTER AST</span>
+        <span class="c-logo-placeholder">BGE EMBEDDINGS</span>
+        <span class="c-logo-placeholder">TF-IDF HYBRID</span>
+        <span class="c-logo-placeholder">ENDEE</span>
+        <span class="c-logo-placeholder">STREAMLIT</span>
     </div>
 </div>
 ''', unsafe_allow_html=True)
@@ -329,7 +275,7 @@ st.markdown('''
         <div class="c-step">
             <div class="c-step-num c-heading">2</div>
             <div class="c-step-title">Embed & Index</div>
-            <div class="c-step-desc">AI generates 384-dimensional dense vectors and TF-IDF spare vectors, indexing them directly into Endee DB.</div>
+            <div class="c-step-desc">AI generates 384-dimensional dense vectors and TF-IDF sparse vectors, and indexes them in-process.</div>
         </div>
         <div class="c-step">
             <div class="c-step-num c-heading">3</div>
@@ -349,8 +295,8 @@ for q, a in [
     ("Is this right for me?", "If you regularly join new projects or deal with large undocumented codebases, CodeDNA will save you hours of tracing function calls."),
     ("How long does it take?", "Parsing and embedding takes about 30 seconds for a small repo (under 100 files) and a few minutes for massive codebases."),
     ("Do I need experience?", "No experience needed! Paste a URL, and we abstract away the embeddings, vector database, and search mechanics."),
-    ("Is my code stored on your servers?", "No. CodeDNA clones locally and uses a local Endee Vector DB. Your proprietary code never leaves your infrastructure."),
-    ("Can I integrate it?", "Absolutely. CodeDNA is completely open-source and built on Endee, making it easy to fork and integrate into CI/CD pipelines."),
+    ("Is my code stored on your servers?", "No. The repository is downloaded to a temporary directory, parsed and indexed in memory, and nothing is kept after the analysis finishes."),
+    ("Can I integrate it?", "Yes. CodeDNA is open source and built on Endee, so it is easy to fork and wire into CI/CD pipelines."),
 ]:
     with st.expander(q): st.write(a)
 st.markdown('</div>', unsafe_allow_html=True)

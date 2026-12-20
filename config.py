@@ -75,3 +75,24 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PATTERNS_DIR = os.path.join(BASE_DIR, "patterns")
 CACHE_DIR = os.path.join(BASE_DIR, ".cache")
 os.makedirs(CACHE_DIR, exist_ok=True)
+
+# ─── Deployment / Backend Selection ─────────────────────────────────
+# Vector backend: "local" keeps everything in-process (no database server,
+# works on any free Python host). Set to "endee" to use an Endee server.
+VECTOR_BACKEND = os.getenv("VECTOR_BACKEND", "local")
+
+# Embedding backend: "fastembed" (ONNX, no torch) or "sentence-transformers".
+EMBEDDING_BACKEND = os.getenv("EMBEDDING_BACKEND", "fastembed")
+FASTEMBED_MODEL = os.getenv("FASTEMBED_MODEL", "BAAI/bge-small-en-v1.5")
+
+# Hybrid search blend: weight of dense similarity vs sparse TF-IDF similarity.
+HYBRID_ALPHA = float(os.getenv("HYBRID_ALPHA", "0.5"))
+
+# Analysis limits (keep a free 1-2 core host responsive).
+MAX_REPO_BYTES = int(os.getenv("MAX_REPO_BYTES", str(120 * 1024 * 1024)))
+MAX_ANALYSIS_UNITS = int(os.getenv("MAX_ANALYSIS_UNITS", "300"))
+MAX_PROJECTION_UNITS = int(os.getenv("MAX_PROJECTION_UNITS", "200"))
+
+# Characters of code fed to the embedding model per unit (speed vs context).
+EMBED_CODE_CHARS = int(os.getenv("EMBED_CODE_CHARS", "600"))
+EMBED_MAX_TOKENS = int(os.getenv("EMBED_MAX_TOKENS", "256"))

@@ -107,9 +107,14 @@ class CodeHealthAnalyzer:
 
         # 1. Check against anti-pattern database in Endee
         try:
-            antipattern_matches = self.searcher.find_antipattern_matches(
-                code_snippet=unit.code, top_k=3
-            )
+            if hasattr(self.searcher, "find_antipattern_matches_for_unit"):
+                antipattern_matches = self.searcher.find_antipattern_matches_for_unit(
+                    unit, top_k=3
+                )
+            else:
+                antipattern_matches = self.searcher.find_antipattern_matches(
+                    code_snippet=unit.code, top_k=3
+                )
             for match in antipattern_matches:
                 if match.similarity >= config.ANTIPATTERN_SIMILARITY_THRESHOLD:
                     violations.append(

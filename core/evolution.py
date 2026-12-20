@@ -113,7 +113,8 @@ class EvolutionTracker:
             timestamp = datetime.now().isoformat()
 
         # Generate embeddings for all units
-        embeddings = self.embedder.embed_units(units)
+        if embeddings is None:
+            embeddings = self.embedder.embed_units(units)
         embed_array = np.array(embeddings)
 
         # Calculate centroid (average embedding)
@@ -233,6 +234,7 @@ class EvolutionTracker:
         units: List[CodeUnit],
         method: str = "tsne",
         n_components: int = 2,
+        embeddings: Optional[List[List[float]]] = None,
     ) -> Dict[str, Any]:
         """
         Generate 2D/3D projections of code embeddings for visualization.
@@ -269,6 +271,8 @@ class EvolutionTracker:
                 n_components=n_components,
                 random_state=42,
                 perplexity=perplexity,
+                init="pca",
+                max_iter=500,
             )
             projected = tsne.fit_transform(embed_array)
 

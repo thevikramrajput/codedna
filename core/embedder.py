@@ -8,7 +8,10 @@ Supports multiple embedding models including CodeBERT and all-MiniLM-L6-v2.
 import logging
 import numpy as np
 from typing import List, Optional
-from sentence_transformers import SentenceTransformer
+try:  # optional dependency; not installed on the light deployment
+    from sentence_transformers import SentenceTransformer
+except ImportError:  # pragma: no cover
+    SentenceTransformer = None
 
 import os
 import sys
@@ -34,6 +37,11 @@ class CodeEmbedder:
         Args:
             model_name: HuggingFace model name. Defaults to config.EMBEDDING_MODEL.
         """
+        if SentenceTransformer is None:
+            raise RuntimeError(
+                "sentence-transformers is not installed. Use EMBEDDING_BACKEND=fastembed "
+                "or pip install sentence-transformers."
+            )
         self.model_name = model_name or config.EMBEDDING_MODEL
         logger.info(f"Loading embedding model: {self.model_name}")
         self.model = SentenceTransformer(self.model_name)

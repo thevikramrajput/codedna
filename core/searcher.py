@@ -9,7 +9,10 @@ import logging
 from typing import List, Dict, Any, Optional, Tuple
 from dataclasses import dataclass
 
-from endee import Endee
+try:  # optional dependency; only needed when VECTOR_BACKEND=endee
+    from endee import Endee
+except ImportError:  # pragma: no cover
+    Endee = None
 
 import os
 import sys
@@ -61,6 +64,10 @@ class CodeSearcher:
             embedder: CodeEmbedder for generating query embeddings.
             sparse_gen: SparseVectorGenerator for generating sparse query vectors.
         """
+        if Endee is None:
+            raise RuntimeError(
+                "The endee SDK is not installed. Use VECTOR_BACKEND=local or pip install endee."
+            )
         if config.ENDEE_AUTH_TOKEN:
             self.client = Endee(config.ENDEE_AUTH_TOKEN)
         else:

@@ -1,0 +1,9 @@
+[client]
+# Public landing page: hide the Deploy button and keep the menu minimal.
+toolbarMode = "minimal"
+
+[server]
+headless = true
+
+[browser]
+gatherUsageStats = false

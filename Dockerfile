@@ -17,13 +17,13 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy the requirements file into the container
-COPY requirements.txt .
+COPY requirements-full.txt .
 
 # Install Python dependencies
 # We use --no-cache-dir to keep the image size small.
 # We explicitly install the CPU version of PyTorch first. The default GPU bundle is 2.5GB and times out cloud builds!
 RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu \
-    && pip install --no-cache-dir -r requirements.txt
+    && pip install --no-cache-dir -r requirements-full.txt
 
 # Copy the rest of the application code
 COPY . .

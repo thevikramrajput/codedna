@@ -10,7 +10,11 @@ import logging
 import time
 from typing import List, Dict, Any, Optional, Tuple
 
-from endee import Endee, Precision
+try:  # optional dependency; only needed when VECTOR_BACKEND=endee
+    from endee import Endee, Precision
+except ImportError:  # pragma: no cover
+    Endee = None
+    Precision = None
 
 import os
 import sys
@@ -46,6 +50,10 @@ class EndeeIndexer:
             sparse_gen: SparseVectorGenerator for generating sparse vectors.
         """
         # Connect to Endee
+        if Endee is None:
+            raise RuntimeError(
+                "The endee SDK is not installed. Use VECTOR_BACKEND=local or pip install endee."
+            )
         if config.ENDEE_AUTH_TOKEN:
             self.client = Endee(config.ENDEE_AUTH_TOKEN)
         else:

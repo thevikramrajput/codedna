@@ -22,7 +22,7 @@ st.set_page_config(
 st.markdown(THEME_CSS, unsafe_allow_html=True)
 
 # ── Session State ──
-for k, v in {"done": False, "units": [], "health": None, "evo": None,
+for k, v in {"done": False, "units": [], "health": None, "evo": None, "res": None,
              "url": "", "name": "", "emb": None, "sp": None, "idx": None, "srch": None}.items():
     if k not in st.session_state: st.session_state[k] = v
 
@@ -104,86 +104,149 @@ with hc2:
 # ── Pipeline execution (The Actual Demo Output) ──
 if btn and repo:
     st.markdown("---")
-    if "github.com" not in repo: st.error("Please enter a valid public GitHub URL.")
+    if "github.com" not in repo:
+        st.error("Please enter a valid public GitHub URL.")
     else:
         st.session_state.name = repo_name(repo)
         steps = STEPS
         keys = list(steps.keys())
-        
+
+        # A new analysis replaces the last one: drop the query and filters that
+        # belonged to the previous repo (they can point at languages or unit
+        # types the new repo does not have).
+        for stale in ("sq_hero", "lang_pick", "type_pick", "top_k", "min_loc", "max_cx"):
+            st.session_state.pop(stale, None)
+
         with st.status("Initializing CodeDNA Analysis...", expanded=True) as status_box:
-            def on_step(s): 
-                pct = int(min(keys.index(s)/(len(keys)-1), 1.0) * 100)
+            def on_step(s):
+                pct = int(min(keys.index(s) / (len(keys) - 1), 1.0) * 100)
                 status_box.update(label=f"[{pct}%] {steps[s]}", state="running")
-            
-            success_run = False
+
             try:
                 R = analyze_repo(repo, on_step)
                 st.session_state.units = R["units"]
                 st.session_state.health = R["health"]
                 st.session_state.evo = R.get("evo")
                 st.session_state.srch = R["searcher"]
+                st.session_state.res = {
+                    "name": R["name"],
+                    "loc": R["loc"],
+                    "lc": R["lc"],
+                    "truncated": bool(R.get("truncated")),
+                    "unit_count": len(R["units"]),
+                }
                 status_box.update(label="✅ Analysis Complete!", state="complete", expanded=False)
                 st.session_state.done = True
-                success_run = True
             except Exception as e:
+                st.session_state.done = False
                 status_box.update(label=f"❌ Analysis failed: {e}", state="error")
                 st.error(f"Analysis failed: {e}")
 
-        if success_run:
-            st.success(f"✓ Successfully analyzed **{st.session_state.name}**")
-            if R.get("truncated"):
-                st.info(
-                    f"This repo is large, so the analysis covered the first "
-                    f"{config.MAX_ANALYSIS_UNITS:,} code units by file order."
-                )
-            
-            # Show Metrics
-            rd = R["health"].to_dict()
-            col1, col2, col3, col4, col5 = st.columns(5)
-            col1.metric("Code Units", len(R["units"]))
-            col2.metric("Lines of Code", f"{R['loc']:,}")
-            col3.metric("Languages", len(R["lc"]))
-            col4.metric("Health Grade", rd["grade"])
-            col5.metric("Health Score", f"{rd['overall_score']}/100")
-            
-            st.markdown("<br/>", unsafe_allow_html=True)
-            t1, t2, t3 = st.tabs(["🔍 Semantic Search Demo", "🏥 Health Diagnostics", "📈 Architecture Map"])
-            
-            with t1:
-                st.markdown("### Ask questions about the codebase")
-                sq = st.text_input("Search query", placeholder="e.g. How is data saved?", key="sq_hero")
-                if sq:
-                    res = st.session_state.srch.hybrid_search(sq, R["units"], top_k=3)
-                    if not res:
-                        st.info("No matches for that query in this repository.")
-                    for idx_r, r in enumerate(res):
-                        with st.expander(f"`{r.unit.name}` ({r.unit.file_path}:{r.unit.start_line}) — score {r.score:.2f}"):
-                            st.code(r.unit.content, language=r.unit.language)
-            
-            with t2:
-                st.markdown("### Anti-Pattern Detections")
-                violations = getattr(R["health"], "violations", [])
-                if not violations:
-                    st.success("No major issues detected!")
-                else:
-                    for issue in violations:
-                        st.warning(f"**{issue.pattern_name}** ({issue.severity}): {issue.description} in `{issue.code_unit_name}`")
-                        
-            with t3:
-                st.markdown("### Codebase Vector Projection (t-SNE)")
-                st.markdown("Visualising dense AI representations of the repository structurally.")
-                if R.get("evo") and R["evo"].get("points"):
-                    import pandas as pd
-                    import plotly.express as px
-                    df = pd.DataFrame(R["evo"]["points"])
-                    fig = px.scatter(
-                        df, x="x", y="y", color="type",
-                        hover_name="name", hover_data=["file", "complexity"],
-                        title="2D Semantic Mapping of Functions/Classes"
+
+# ── Results ──
+# This block renders from session state, never from the button press. A
+# Streamlit widget interaction reruns the whole script with the button back to
+# False, so keying the results (and the search box itself) on `btn` made the
+# page reset to the landing section the moment anyone typed a query.
+if st.session_state.done and st.session_state.health is not None:
+    res = st.session_state.res or {}
+    units = st.session_state.units or []
+    searcher = st.session_state.srch
+    st.markdown("---")
+    st.success(f"✓ Successfully analyzed **{res.get('name', st.session_state.name)}**")
+    if res.get("truncated"):
+        st.info(
+            f"This repo is large, so the analysis covered {res.get('unit_count', 0):,} code units "
+            f"spread across its files (cap {config.MAX_ANALYSIS_UNITS:,})."
+        )
+
+    rd = st.session_state.health.to_dict()
+    col1, col2, col3, col4, col5 = st.columns(5)
+    col1.metric("Code Units", res.get("unit_count", len(units)))
+    col2.metric("Lines of Code", f"{res.get('loc', 0):,}")
+    col3.metric("Languages", len(res.get("lc") or {}))
+    col4.metric("Health Grade", rd["grade"])
+    col5.metric("Health Score", f"{rd['overall_score']}/100")
+
+    st.markdown("<br/>", unsafe_allow_html=True)
+    t1, t2, t3 = st.tabs(["🔍 Semantic Search Demo", "🏥 Health Diagnostics", "📈 Architecture Map"])
+
+    with t1:
+        st.markdown("### Ask questions about the codebase")
+        languages = sorted({u.language for u in units})
+        unit_types = sorted({u.unit_type for u in units})
+        max_complexity = max((u.complexity for u in units), default=1)
+
+        q_col, lang_col, type_col = st.columns([2.4, 1, 1])
+        sq = q_col.text_input(
+            "Search query",
+            key="sq_hero",
+            placeholder="e.g. where is authentication handled",
+        )
+        lang_pick = lang_col.selectbox("Language", ["any"] + languages, key="lang_pick")
+        type_pick = type_col.selectbox("Unit type", ["any"] + unit_types, key="type_pick")
+
+        f1, f2, f3 = st.columns(3)
+        top_k = f1.slider("Results", 3, 10, 5, key="top_k")
+        min_loc = f2.number_input("Min lines", min_value=0, max_value=500, value=0, step=1, key="min_loc")
+        max_cx = f3.slider("Max complexity", 1, max(max_complexity, 2), max(max_complexity, 2), key="max_cx")
+
+        if sq and sq.strip() and searcher is not None:
+            hits = searcher.hybrid_search(
+                sq.strip(),
+                units,
+                top_k=int(top_k),
+                language=None if lang_pick == "any" else lang_pick,
+                unit_type=None if type_pick == "any" else type_pick,
+                max_complexity=int(max_cx),
+                min_loc=int(min_loc) or None,
+            )
+            active = []
+            if lang_pick != "any":
+                active.append(f"language = {lang_pick}")
+            if type_pick != "any":
+                active.append(f"unit type = {type_pick}")
+            if int(max_cx) < max_complexity:
+                active.append(f"complexity ≤ {int(max_cx)}")
+            if min_loc:
+                active.append(f"{int(min_loc)}+ lines")
+            st.caption(" · ".join([f"“{sq.strip()}”"] + active + [f"{len(hits)} result(s)"]))
+            if not hits:
+                st.info("No code unit matched that query with these filters. Try removing a filter or shortening the query.")
+            for hit in hits:
+                unit = hit.unit
+                with st.expander(f"{unit.name} — {unit.file_path}:{unit.start_line} · score {hit.score:.2f}"):
+                    st.caption(
+                        f"{unit.unit_type} · {unit.language} · {unit.loc} lines · complexity {unit.complexity}"
                     )
-                    st.plotly_chart(fig, use_container_width=True)
-                else:
-                    st.info("No genome map data generated for this repository.")
+                    st.code(unit.code, language=unit.language)
+        else:
+            st.caption("Ask a question or paste an identifier to search the parsed code units.")
+
+    with t2:
+        st.markdown("### Anti-Pattern Detections")
+        violations = getattr(st.session_state.health, "violations", [])
+        if not violations:
+            st.success("No major issues detected!")
+        else:
+            for issue in violations:
+                st.warning(f"**{issue.pattern_name}** ({issue.severity}): {issue.description} in `{issue.code_unit_name}`")
+
+    with t3:
+        st.markdown("### Codebase Vector Projection (t-SNE)")
+        st.markdown("Visualising dense AI representations of the repository structurally.")
+        if st.session_state.evo and st.session_state.evo.get("points"):
+            import pandas as pd
+            import plotly.express as px
+            df = pd.DataFrame(st.session_state.evo["points"])
+            fig = px.scatter(
+                df, x="x", y="y", color="type",
+                hover_name="name", hover_data=["file", "complexity"],
+                title="2D Semantic Mapping of Functions/Classes"
+            )
+            st.plotly_chart(fig, use_container_width=True)
+        else:
+            st.info("No genome map data generated for this repository.")
 
 
 # ═══════════════════════════════════════════════════════════════════

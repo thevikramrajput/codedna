@@ -185,6 +185,59 @@ def fetch_repo(url: str, dest: Optional[str] = None) -> str:
     return root
 
 
+# Directories and file names that hold tests, docs or sample code. They are
+# excluded from the analysis: on a real repo they are half the files, they match
+# search keywords hard (a "DigestAuth" search returned test_digest_auth_with_200
+# above the DigestAuth class), and they skew the health score.
+EXCLUDED_DIRS = {
+    "test", "tests", "testing", "docs", "doc", "examples", "example",
+    "benchmark", "benchmarks", "vendor", "node_modules", "site-packages",
+}
+EXCLUDED_FILE_RE = re.compile(
+    r"(^test_.*\.py$|_test\.py$|^conftest\.py$|\.test\.[jt]sx?$|\.spec\.[jt]sx?$|Test\.java$)"
+)
+
+
+def is_test_or_doc_path(file_path: str) -> bool:
+    parts = (file_path or "").replace("\\", "/").split("/")
+    if any(part.lower() in EXCLUDED_DIRS for part in parts[:-1]):
+        return True
+    return bool(parts and EXCLUDED_FILE_RE.search(parts[-1]))
+
+
+def source_units(units: List[CodeUnit]) -> List[CodeUnit]:
+    return [unit for unit in units if not is_test_or_doc_path(unit.file_path)]
+
+
+def spread_units(units: List[CodeUnit], cap: int) -> List[CodeUnit]:
+    """
+    Pick `cap` units spread across the repo's files.
+
+    Taking the first N units in file order covers only the alphabetically first
+    files, so on a large repo semantic search never sees whole packages (auth
+    code that sits late in the tree, and anything under tests/ or docs/, was
+    always dropped). Round-robin over files keeps the same unit budget while
+    covering the whole tree.
+    """
+    by_file: Dict[str, List[CodeUnit]] = {}
+    for unit in sorted(units, key=lambda u: (u.file_path, u.start_line)):
+        by_file.setdefault(unit.file_path, []).append(unit)
+    picked: List[CodeUnit] = []
+    depth = 0
+    while len(picked) < cap:
+        added = False
+        for group in by_file.values():
+            if depth < len(group):
+                picked.append(group[depth])
+                added = True
+                if len(picked) >= cap:
+                    break
+        if not added:
+            break
+        depth += 1
+    return picked
+
+
 def build_embedder():
     """Embedding backend: fastembed (ONNX) by default, sentence-transformers if asked."""
     backend = (getattr(config, "EMBEDDING_BACKEND", "fastembed") or "fastembed").lower()
@@ -235,10 +288,13 @@ def analyze_repo(url: str, progress: Optional[Callable[[str], None]] = None) -> 
     units = CodeParser().parse_directory(result["path"], recursive=True)
     if not units:
         raise ValueError("No Python, JavaScript or Java code found in that repository.")
+    units = source_units(units)
+    if not units:
+        raise ValueError(
+            "That repository only holds tests, docs or examples, so there is no source code to analyze."
+        )
     if len(units) > config.MAX_ANALYSIS_UNITS:
-        units = sorted(units, key=lambda unit: (unit.file_path, unit.start_line))[
-            : config.MAX_ANALYSIS_UNITS
-        ]
+        units = spread_units(units, config.MAX_ANALYSIS_UNITS)
         result["truncated"] = True
         logger.info("Truncated analysis to %s code units", config.MAX_ANALYSIS_UNITS)
     result["units"] = units

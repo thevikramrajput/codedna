@@ -159,6 +159,10 @@ class CodeSearcher:
         top_k: int = 10,
         language: Optional[str] = None,
         unit_type: Optional[str] = None,
+        min_complexity: Optional[int] = None,
+        max_complexity: Optional[int] = None,
+        min_loc: Optional[int] = None,
+        max_loc: Optional[int] = None,
     ) -> List[SearchResult]:
         """
         Perform hybrid (dense + sparse) search on the code_hybrid index.
@@ -186,7 +190,12 @@ class CodeSearcher:
 
         # Build filters
         filters = self._build_filters(
-            language=language, unit_type=unit_type
+            language=language,
+            unit_type=unit_type,
+            min_complexity=min_complexity,
+            max_complexity=max_complexity,
+            min_loc=min_loc,
+            max_loc=max_loc,
         )
 
         try:

@@ -62,6 +62,18 @@ def _normalize_rows(matrix: np.ndarray) -> np.ndarray:
     return matrix / norms
 
 
+def _minmax(scores: np.ndarray, mask: Optional[np.ndarray] = None) -> np.ndarray:
+    """Scale scores to 0-1 across the candidate set (optionally only masked rows)."""
+    values = scores[mask] if mask is not None else scores
+    if not values.size:
+        return np.zeros_like(scores, dtype=np.float32)
+    low, high = float(values.min()), float(values.max())
+    if high - low < 1e-9:
+        return np.zeros_like(scores, dtype=np.float32)
+    scaled = (scores - low) / (high - low)
+    return np.clip(scaled, 0.0, 1.0).astype(np.float32)
+
+
 def _normalize_sparse(indices, values) -> Tuple[np.ndarray, np.ndarray]:
     idx = np.asarray(indices, dtype=np.int64).ravel()
     val = np.asarray(values, dtype=np.float32).ravel()
@@ -191,6 +203,10 @@ class LocalIndex:
 
         scores = self._matrix @ query_vector
 
+        mask = self._mask(filter)
+        if not mask.any():
+            return []
+
         if sparse_indices is not None and any(self._sparse):
             s_idx, s_val = _normalize_sparse(sparse_indices, sparse_values or [])
             sparse_scores = np.zeros(len(self._ids), dtype=np.float32)
@@ -204,11 +220,16 @@ class LocalIndex:
                     )
                     if common.size:
                         sparse_scores[i] = float(np.dot(r_val[a_pos], s_val[b_pos]))
-            scores = alpha * scores + (1.0 - alpha) * sparse_scores
-
-        mask = self._mask(filter)
-        if not mask.any():
-            return []
+            if sparse_scores.any():
+                # Dense cosine and TF-IDF cosine live on different scales: for a
+                # 300-unit repo the dense scores sit in a narrow 0.55-0.80 band
+                # while sparse runs 0-0.4, so averaging them raw let keyword noise
+                # outrank the semantic match ("how are proxies mounted" ranked
+                # httpx.request above httpx.Proxy). Scale both to 0-1 across the
+                # candidates, then blend.
+                dense_norm = _minmax(scores, mask)
+                sparse_norm = _minmax(sparse_scores, mask)
+                scores = alpha * dense_norm + (1.0 - alpha) * sparse_norm
         masked = np.where(mask, scores, -np.inf)
         k = int(min(max(top_k, 1), int(mask.sum())))
         top = np.argpartition(-masked, k - 1)[:k]
@@ -483,8 +504,19 @@ class LocalSearcher:
         top_k: int = 10,
         language: Optional[str] = None,
         unit_type: Optional[str] = None,
+        min_complexity: Optional[int] = None,
+        max_complexity: Optional[int] = None,
+        min_loc: Optional[int] = None,
+        max_loc: Optional[int] = None,
     ) -> List[LocalSearchResult]:
-        filters = self._build_filters(language=language, unit_type=unit_type)
+        filters = self._build_filters(
+            language=language,
+            unit_type=unit_type,
+            min_complexity=min_complexity,
+            max_complexity=max_complexity,
+            min_loc=min_loc,
+            max_loc=max_loc,
+        )
         dense = self.embedder.embed_query(query)
         sparse_indices = sparse_values = None
         if self.sparse_gen and getattr(self.sparse_gen, "is_fitted", False):
@@ -507,13 +539,31 @@ class LocalSearcher:
         return self._to_results(raw)
 
     def hybrid_search(
-        self, query: str, units: List[CodeUnit], top_k: int = 5
+        self,
+        query: str,
+        units: List[CodeUnit],
+        top_k: int = 5,
+        language: Optional[str] = None,
+        unit_type: Optional[str] = None,
+        min_complexity: Optional[int] = None,
+        max_complexity: Optional[int] = None,
+        min_loc: Optional[int] = None,
+        max_loc: Optional[int] = None,
     ) -> List[UnitHit]:
         """Search and return hits that still carry their parsed code unit."""
         by_id = {unit.id: unit for unit in units}
         by_id.update({f"hybrid_{unit.id}": unit for unit in units})
         hits: List[UnitHit] = []
-        for result in self.search_hybrid(query, top_k=top_k):
+        for result in self.search_hybrid(
+            query,
+            top_k=top_k,
+            language=language,
+            unit_type=unit_type,
+            min_complexity=min_complexity,
+            max_complexity=max_complexity,
+            min_loc=min_loc,
+            max_loc=max_loc,
+        ):
             unit = by_id.get(result.id)
             if unit is not None:
                 hits.append(UnitHit(unit=unit, score=result.similarity, metadata=result.metadata))

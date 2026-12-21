@@ -86,7 +86,9 @@ EMBEDDING_BACKEND = os.getenv("EMBEDDING_BACKEND", "fastembed")
 FASTEMBED_MODEL = os.getenv("FASTEMBED_MODEL", "BAAI/bge-small-en-v1.5")
 
 # Hybrid search blend: weight of dense similarity vs sparse TF-IDF similarity.
-HYBRID_ALPHA = float(os.getenv("HYBRID_ALPHA", "0.5"))
+# Both scores are min-max scaled before blending; dense carries the ranking and
+# sparse breaks ties / rewards keyword hits, so dense keeps the larger weight.
+HYBRID_ALPHA = float(os.getenv("HYBRID_ALPHA", "0.7"))
 
 # Analysis limits (keep a free 1-2 core host responsive).
 MAX_REPO_BYTES = int(os.getenv("MAX_REPO_BYTES", str(120 * 1024 * 1024)))
